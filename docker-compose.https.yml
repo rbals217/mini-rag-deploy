@@ -1,0 +1,13 @@
+# 6장 HTTPS용 추가 설정 — docker-compose.yml 에 겹쳐서 사용 (서버 전용)
+# 서버 .env 에:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.https.yml
+#   NGINX_SITE=site.conf
+# 8장 이미지 배포용(docker-compose.deploy.yml)에는 이 내용이 이미 들어 있어 필요 없습니다
+
+services:
+  frontend:
+    ports:
+      - "443:443"
+    volumes:
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/certbot:/var/www/certbot:ro     # webroot 갱신(운영 확장)용

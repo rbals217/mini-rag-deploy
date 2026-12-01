@@ -1,0 +1,123 @@
+# 소스 빌드용 Compose — 3장(내 PC)과 5장(서버 첫 배포)
+# 저장소 맨 위에서:  docker compose up -d --build
+# 8장 자동 배포부터는 docker-compose.deploy.yml (이미지 배포용) 을 씁니다
+
+name: mini-rag-deploy # 폴더 이름과 관계없이 프로젝트·볼륨 이름 고정
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?.env에 MYSQL_ROOT_PASSWORD를 넣으세요}
+      MYSQL_DATABASE: mini_ai_prj # 볼륨이 비어 있을 때만 스키마 생성
+      MYSQL_USER: mini # 볼륨이 비어 있을 때만 앱 계정 생성
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?.env에 MYSQL_PASSWORD를 넣으세요}
+      TZ: Asia/Seoul
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - mysql-data:/var/lib/mysql # down 해도 남음 (down -v 하면 삭제)
+    # ports:
+    #   - "127.0.0.1:3307:3306"            # DB 툴로 볼 때만
+    healthcheck:
+      # 앱 계정 mini로 TCP 접속해 실제 쿼리 실행 → 인증·스키마까지 준비됐는지 확인
+      # $$ 는 Compose가 아니라 컨테이너 셸이 변수를 읽게 하는 이스케이프
+      test:
+        [
+          "CMD-SHELL",
+          'mysql -h 127.0.0.1 -u mini -p"$$MYSQL_PASSWORD" -D mini_ai_prj -e ''SELECT 1'' > /dev/null 2>&1',
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+  rag:
+    build:
+      context: ./rag-ai
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?.env에 SERVICE_TOKEN을 넣으세요}
+      RAG_ENGINE: ${RAG_ENGINE:-stub}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MONGODB_URI: ${MONGODB_URI:-}
+      TZ: Asia/Seoul
+    healthcheck:
+      # rag-ai-service의 GET /health 가 응답하면 준비 완료
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rag:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/mini_ai_prj?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Seoul"
+      SPRING_DATASOURCE_USERNAME: mini
+      # application.properties 의 spring.datasource.password=${MYSQL_PASSWORD} 가 이 값을 읽음
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?.env에 MYSQL_PASSWORD를 넣으세요}
+      JWT_SECRET: ${JWT_SECRET:?.env에 JWT_SECRET(Base64)을 넣으세요}
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?.env에 SERVICE_TOKEN을 넣으세요}
+      RAG_BASE_URL: http://rag:8000
+      APP_ALLOWED_ORIGINS: ${APP_ALLOWED_ORIGINS:-http://localhost}
+      KAKAO_CLIENT_ID: ${KAKAO_CLIENT_ID:-}
+      KAKAO_CLIENT_SECRET: ${KAKAO_CLIENT_SECRET:-}
+      KAKAO_REDIRECT_URI: ${KAKAO_REDIRECT_URI:-http://localhost/oauth/kakao}
+      NAVER_CLIENT_ID: ${NAVER_CLIENT_ID:-}
+      NAVER_CLIENT_SECRET: ${NAVER_CLIENT_SECRET:-}
+      NAVER_REDIRECT_URI: ${NAVER_REDIRECT_URI:-http://localhost/oauth/naver}
+
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost/oauth/google}
+
+      TOSS_SECRET_KEY: ${TOSS_SECRET_KEY:?.env에 TOSS_SECRET_KEY를 넣으세요}
+      JAVA_TOOL_OPTIONS: "-Xms256m -Xmx512m"
+      TZ: Asia/Seoul
+    healthcheck:
+      # Spring(Tomcat)이 8111 포트를 열었는지 확인 (JRE 이미지에 curl이 없을 수 있어 bash 사용)
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8111"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 90s
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        REACT_APP_API_URL: /api
+        REACT_APP_KAKAO_CLIENT_ID: ${KAKAO_CLIENT_ID:-}
+        REACT_APP_KAKAO_REDIRECT_URI: ${KAKAO_REDIRECT_URI:-http://localhost/oauth/kakao}
+        REACT_APP_NAVER_CLIENT_ID: ${NAVER_CLIENT_ID:-}
+        REACT_APP_NAVER_REDIRECT_URI: ${NAVER_REDIRECT_URI:-http://localhost/oauth/naver}
+        REACT_APP_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+        REACT_APP_GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost/oauth/google}
+        REACT_APP_TOSS_CLIENT_KEY: ${TOSS_CLIENT_KEY:-}
+
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-80}:80" # 외부에 공개되는 유일한 포트
+    volumes:
+      # NGINX_SITE: 기본 default.conf(HTTP) / 6장 HTTPS 후 site.conf
+      - ./nginx/${NGINX_SITE:-default.conf}:/etc/nginx/conf.d/default.conf:ro
+
+volumes:
+  mysql-data:

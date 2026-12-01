@@ -1,0 +1,103 @@
+# backend/ (Spring Boot) 가 바뀔 때만 실행
+# PR: 테스트 + 이미지 빌드 확인 / master: 테스트 → 이미지 빌드·GHCR push
+# 서버 반영은 EC2의 server/scripts/deploy.sh 가 release 태그를 가져가서 처리
+name: backend CI/CD
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read            # 기본은 읽기만. 패키지 쓰기는 publish 잡에서만 허용
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/jks2024/mini-rag-deploy-backend   # 이미지 이름은 소문자만
+
+jobs:
+  test:                     # ① CI — 테스트 (MySQL 컨테이너를 같이 띄움)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root
+          MYSQL_DATABASE: mini_ai_prj
+          MYSQL_USER: mini
+          MYSQL_PASSWORD: ci-pass
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysql -h 127.0.0.1 -u mini -pci-pass -D mini_ai_prj -e 'SELECT 1'"
+          --health-interval 10s --health-timeout 5s --health-retries 12 --health-start-period 30s
+    defaults:
+      run:
+        working-directory: backend
+    env:                    # CI 전용 더미 값 (실제 비밀값 아님)
+      SPRING_DATASOURCE_URL: jdbc:mysql://127.0.0.1:3306/mini_ai_prj?serverTimezone=Asia/Seoul
+      SPRING_DATASOURCE_USERNAME: mini
+      MYSQL_PASSWORD: ci-pass
+      JWT_SECRET: Y2ktb25seS1kdW1teS1qd3Qtc2VjcmV0LTMyLWJ5dGVzISE=
+      SERVICE_TOKEN: ci-token
+      KAKAO_CLIENT_ID: ci
+      KAKAO_CLIENT_SECRET: ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            backend/*.gradle*
+            backend/**/gradle-wrapper.properties
+      - run: chmod +x gradlew && ./gradlew --no-daemon test
+
+  build-check:              # ② PR — Dockerfile 빌드가 되는지만 확인 (push 안 함)
+    if: github.event_name == 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: ./backend
+          push: false
+
+  publish:                  # ③ master — 이미지 빌드 후 GHCR에 push
+    if: github.event_name != 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+    environment: production # Settings → Environments 에서 승인자를 지정하면 승인 후에만 진행
+    permissions:
+      contents: read
+      packages: write       # GITHUB_TOKEN 으로 GHCR에 쓰기
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: ./backend
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:release
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}

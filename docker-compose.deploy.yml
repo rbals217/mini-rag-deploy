@@ -1,0 +1,96 @@
+# 이미지 배포용 Compose — 서버 전용 (5-6, 8장)
+# 빌드하지 않고 GHCR(또는 Docker Hub) 이미지를 받아 실행합니다
+# 서버 .env 에 COMPOSE_FILE=docker-compose.deploy.yml 을 넣으면 docker compose 명령이 이 파일을 씁니다
+
+name: mini-rag-deploy # docker-compose.yml 과 같은 이름 → DB 볼륨이 그대로 이어짐
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?.env에 MYSQL_ROOT_PASSWORD를 넣으세요}
+      MYSQL_DATABASE: mini_ai_prj
+      MYSQL_USER: mini
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?.env에 MYSQL_PASSWORD를 넣으세요}
+      TZ: Asia/Seoul
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'mysql -h 127.0.0.1 -u mini -p"$$MYSQL_PASSWORD" -D mini_ai_prj -e ''SELECT 1'' > /dev/null 2>&1',
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+  rag:
+    image: ${RAG_IMAGE:-ghcr.io/jks2024/mini-rag-deploy-rag:release}
+    restart: unless-stopped
+    environment:
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?.env에 SERVICE_TOKEN을 넣으세요}
+      RAG_ENGINE: ${RAG_ENGINE:-stub}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MONGODB_URI: ${MONGODB_URI:-}
+      TZ: Asia/Seoul
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  backend:
+    image: ${BACKEND_IMAGE:-ghcr.io/jks2024/mini-rag-deploy-backend:release}
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rag:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/mini_ai_prj?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Seoul"
+      SPRING_DATASOURCE_USERNAME: mini
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?.env에 MYSQL_PASSWORD를 넣으세요}
+      JWT_SECRET: ${JWT_SECRET:?.env에 JWT_SECRET(Base64)을 넣으세요}
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?.env에 SERVICE_TOKEN을 넣으세요}
+      RAG_BASE_URL: http://rag:8000
+      APP_ALLOWED_ORIGINS: ${APP_ALLOWED_ORIGINS:?.env에 APP_ALLOWED_ORIGINS를 넣으세요}
+      KAKAO_CLIENT_ID: ${KAKAO_CLIENT_ID:-}
+      KAKAO_CLIENT_SECRET: ${KAKAO_CLIENT_SECRET:-}
+      KAKAO_REDIRECT_URI: ${KAKAO_REDIRECT_URI:-}
+      JAVA_TOOL_OPTIONS: "-Xms256m -Xmx512m"
+      TZ: Asia/Seoul
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8111"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 90s
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-ghcr.io/jks2024/mini-rag-deploy-frontend:release}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "81:80"
+      - "443:443"
+    volumes:
+      - ./nginx/${NGINX_SITE:-default.conf}:/etc/nginx/conf.d/default.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/certbot:/var/www/certbot:ro # webroot 갱신(운영 확장)용, 기본은 비어 있음
+
+volumes:
+  mysql-data:

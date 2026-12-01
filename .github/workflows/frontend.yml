@@ -1,0 +1,70 @@
+# frontend/ (React CRA) 가 바뀔 때만 실행
+# PR: 이미지 빌드(yarn build) 확인 / master: 이미지 빌드·GHCR push
+# 참고: src/App.test.js 는 CRA 기본 테스트라 현재 화면과 맞지 않음 → 정비 후 test 잡 추가
+name: frontend CI/CD
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/frontend.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/frontend.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/jks2024/mini-rag-deploy-frontend   # 이미지 이름은 소문자만
+
+jobs:
+  build-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: ./frontend
+          push: false
+          build-args: |
+            REACT_APP_API_URL=/api
+
+  publish:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: ./frontend
+          push: true
+          # CRA는 빌드 때 값이 코드에 들어감 → 공개돼도 되는 값만 (Variables)
+          build-args: |
+            REACT_APP_API_URL=/api
+            REACT_APP_KAKAO_CLIENT_ID=${{ vars.KAKAO_CLIENT_ID }}
+            REACT_APP_KAKAO_REDIRECT_URI=${{ vars.KAKAO_REDIRECT_URI }}
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:release
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
